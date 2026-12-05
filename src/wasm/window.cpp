@@ -138,6 +138,34 @@ static wxPopupTransientWindow *wxWasmTransientPopupOf(wxWindow *window)
     return NULL;
 }
 
+// True when focus moves from a control into the transient popup it owns (a
+// wxComboCtrl dropdown's list): the popup's parent is that control, or the
+// control is a child of it (a combo's text field). Native ports never take
+// focus away from a combo when its dropdown opens (MSW popups don't activate,
+// GTK grabs the pointer), so the control must not see a kill-focus there.
+// wxGrid ends a cell edit on its editor's kill-focus: KiCad's layer column
+// (GRID_CELL_LAYER_SELECTOR, a generic wxBitmapComboBox) closed its editor the
+// moment the list opened, and the layer picked from the list was dropped.
+static bool wxWasmFocusMovesIntoOwnPopup(wxWindow *from, wxWindow *to)
+{
+    if (from == NULL || to == NULL)
+        return false;
+
+    wxPopupTransientWindow *popup = wxWasmTransientPopupOf(to);
+    if (popup == NULL || !popup->IsShown() || wxWasmTransientPopupOf(from) == popup)
+        return false;
+
+    wxWindow *owner = popup->GetParent();
+    for (wxWindow *w = from; w != NULL; w = w->GetParent())
+    {
+        if (w == owner)
+            return true;
+        if (w->IsTopLevel())
+            break;
+    }
+    return false;
+}
+
 bool wxWasmIsInsideShownTransientPopup(wxWindow *window)
 {
     wxPopupTransientWindow *popup = wxWasmTransientPopupOf(window);
@@ -1159,6 +1187,29 @@ static void DismissChildPopups(wxWindowWasm* window)
 #endif
 }
 
+// A window may paint outside its parent (a wxGrid cell editor sized to a
+// column wider than the grid's visible area). Refreshing only the parent
+// on hide/move then leaves those pixels behind, since the parent repaints its
+// own rect. Refresh the nearest ancestor whose client area holds the whole
+// screen rect, so what lay under the window is drawn again.
+static void wxWasmRefreshUnder(wxWindow *win, const wxRect &screenRect)
+{
+    wxWindow *ancestor = win->GetParent();
+
+    while (ancestor != NULL)
+    {
+        wxRect client(ancestor->ClientToScreen(wxPoint(0, 0)), ancestor->GetClientSize());
+
+        if (client.Contains(screenRect) || ancestor->IsTopLevel() || ancestor->GetParent() == NULL)
+            break;
+
+        ancestor = ancestor->GetParent();
+    }
+
+    if (ancestor != NULL)
+        ancestor->Refresh();
+}
+
 bool wxWindowWasm::Show(bool show)
 {
     if (wxWindowBase::Show(show))
@@ -1183,7 +1234,8 @@ bool wxWindowWasm::Show(bool show)
         }
         else if (GetParent())
         {
-            GetParent()->Refresh();
+            wxWasmRefreshUnder(static_cast<wxWindow *>(this),
+                               wxRect(ClientToScreen(wxPoint(0, 0)) - GetClientAreaOrigin(), GetSize()));
         }
 
         wxShowEvent eventShow(GetId(), show);
@@ -1332,7 +1384,12 @@ void wxWindowWasm::SetFocus()
 
     wxWindowWasm *prevFocusWindow = gs_focusWindow;
 
-    if (gs_focusWindow != NULL)
+    if (gs_focusWindow != NULL && wxWasmFocusMovesIntoOwnPopup(gs_focusWindow, this))
+    {
+        // Into the control's own dropdown: no kill-focus (see the helper).
+        gs_focusWindow = NULL;
+    }
+    else if (gs_focusWindow != NULL)
     {
         gs_nextFocusWindow = this;
         gs_focusWindow->KillFocus();
@@ -1808,6 +1865,12 @@ void wxWindowWasm::DoMoveWindow(int x, int y, int width, int height)
     if (m_x != clientX || m_y != clientY || m_width != width || m_height != height)
     {
         const bool originMoved = m_x != clientX || m_y != clientY;
+        const bool shown = IsShown();
+        wxRect oldScreen;
+
+        if (shown && GetParent() != NULL)
+            oldScreen = wxRect(GetParent()->ClientToScreen(wxPoint(m_x, m_y)), wxSize(m_width, m_height));
+
         wxRect oldPos = wxRect(m_x, m_y, m_width, m_height);
         oldPos.Offset(parentOrigin);
 
@@ -1824,6 +1887,9 @@ void wxWindowWasm::DoMoveWindow(int x, int y, int width, int height)
         {
             parent->RefreshRect(oldPos);
             parent->RefreshRect(newPos);
+
+            if (shown && !oldScreen.IsEmpty())
+                wxWasmRefreshUnder(static_cast<wxWindow *>(this), oldScreen);
         }
 
         // Update element position in JS registry — the whole subtree when

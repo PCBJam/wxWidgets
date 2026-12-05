@@ -94,6 +94,15 @@ wxWindowDCImpl::wxWindowDCImpl(wxDC *owner, wxWindow *win, bool isClient)
             clipRect.y -= parentRect.y;
         }
 
+        // A window that is not on screen (a control on a hidden notebook page)
+        // shares its top-level window's canvas, so whatever it draws through a
+        // wxClientDC lands on the page that IS showing, and stays there until
+        // something repaints that spot: a grid on a hidden tab of KiCad's
+        // Footprint Properties left a line across the General tab's fields
+        // grid. Clip such a DC to nothing; measuring text still works.
+        if (!win->IsShownOnScreen())
+            clipRect.SetSize(wxSize(0, 0));
+
         Create(clipRect);
     }
 }
