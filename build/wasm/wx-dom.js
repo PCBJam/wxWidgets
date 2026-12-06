@@ -240,6 +240,14 @@
         root._wxSb = { pos: 0, thumb: 0, range: 0, page: 0,
                        vertical: sbVertical, dragging: false, phase: 1,
                        dragStart: 0, dragStartOffset: 0 };
+        // The metrics often arrive while the gutter (or the popup/dialog
+        // holding it) is still hidden, so the track measures 0 px and the
+        // thumb stays hidden until the next scroll. Re-flow on every size
+        // change, including hidden -> shown.
+        if (typeof ResizeObserver === 'function') {
+          var sbRoot = root;
+          new ResizeObserver(function () { layoutScrollbar(sbRoot); }).observe(sbTrack);
+        }
         break;
       }
       case 'choice': {
