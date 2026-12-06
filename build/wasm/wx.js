@@ -1858,6 +1858,15 @@ if (typeof navigator !== 'undefined') {
     ctx.restore();
     ctx.save();
 
+    // restore() also dropped the window's own clip (getContext's rect: the
+    // part of the window its ancestors leave visible). Put it back, so a DC
+    // clipping region (clipRect/clipRegion) narrows it instead of replacing
+    // it: a grid cell editor wider than the visible grid set a clip of its
+    // own full size and painted past the grid, out to the dialog edge.
+    ctx.beginPath();
+    ctx.rect(0, 0, ctx.width, ctx.height);
+    ctx.clip();
+
     ctx.font = font;
     ctx.lineWidth = lineWidth;
     ctx.lineJoin = lineJoin;

@@ -28,6 +28,12 @@ public:
     }
 
 protected:
+    // Keep the popup on the display, as a desktop window manager does: a
+    // combo list as wide as a combo that already sticks out of the browser
+    // window was placed half off-screen (wxComboCtrl tries left and right
+    // alignment, both overflow).
+    virtual void DoMoveWindow(int x, int y, int width, int height) wxOVERRIDE;
+
     wxDECLARE_DYNAMIC_CLASS(wxPopupWindow);
 };
 
