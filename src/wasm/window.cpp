@@ -19,6 +19,7 @@
 #include "wx/dnd.h"
 #include "wx/log.h"
 #include "wx/menu.h"
+#include "wx/weakref.h"
 #include "wx/nonownedwnd.h"
 #include "wx/wasm/private/display.h"
 
@@ -1021,9 +1022,97 @@ static void WasmSendPopupMenuEvent(wxEventType type, wxMenu *menu,
     }
 }
 
+// The popup menu the common code takes to be open now (wincmn.cpp).
+extern wxMenu *wxCurrentPopupMenu;
+
+// The DoPopupMenu() call that pointed wxCurrentPopupMenu at its menu last (its
+// serial, 0: none), and the menu of every call that has not returned yet (one
+// entry per call, so a menu open in two calls is in it twice).
+static unsigned long gs_popupCallSerial = 0;
+static unsigned long gs_popupPublisher = 0;
+static std::vector<const wxMenu *> gs_popupOpenMenus;
+
+// One DoPopupMenu() call, from its entry to its return.
+//
+// wxWindowBase::PopupMenu() points wxCurrentPopupMenu at the menu and sets the
+// menu's invoking window, then calls DoPopupMenu(). Upstream takes both back
+// when DoPopupMenu() returns. This fork's PopupMenu() does not: the canvas
+// port of 2025 returned from DoPopupMenu() with the menu still on screen, so
+// both had to outlive the call. Today DoPopupMenu() returns when the menu is
+// closed and its command has been dispatched, and the menu is usually deleted
+// right after (a stack wxMenu, KiCad's cloned context menu), while
+// ~wxWindowBase reads through wxCurrentPopupMenu. So both are taken back
+// here, on every way out of DoPopupMenu().
+//
+// Two calls can overlap. The page keeps dispatching while a call is parked,
+// and a second popup dismisses the first one's DOM menu, whose call then
+// resumes with the second menu open. So a call clears wxCurrentPopupMenu only
+// if no later call has pointed it at a menu since, and resets its menu's
+// invoking window only if the same wxMenu is not open in another call (KiCad
+// keeps some menus and pops them up again, mpWindow::m_popmenu): that call
+// routes its command through the invoking window.
+class wxWasmPopupMenuCall
+{
+public:
+    explicit wxWasmPopupMenuCall(wxMenu *menu)
+        : m_menu(menu),
+          m_address(menu),
+          m_serial(++gs_popupCallSerial)
+    {
+        gs_popupPublisher = m_serial;
+        gs_popupOpenMenus.push_back(m_address);
+    }
+
+    ~wxWasmPopupMenuCall()
+    {
+        for ( size_t i = 0; i < gs_popupOpenMenus.size(); ++i )
+        {
+            if ( gs_popupOpenMenus[i] == m_address )
+            {
+                gs_popupOpenMenus.erase(gs_popupOpenMenus.begin() + i);
+                break;
+            }
+        }
+
+        if ( gs_popupPublisher == m_serial )
+        {
+            gs_popupPublisher = 0;
+            wxCurrentPopupMenu = NULL;
+        }
+
+        // A handler may have deleted the menu while the call was parked or
+        // during the command: then there is nothing left to reset.
+        wxMenu * const menu = m_menu.get();
+        if ( !menu )
+            return;
+
+        for ( size_t i = 0; i < gs_popupOpenMenus.size(); ++i )
+        {
+            if ( gs_popupOpenMenus[i] == m_address )
+                return;
+        }
+
+        menu->SetInvokingWindow(NULL);
+    }
+
+private:
+    wxWeakRef<wxMenu> m_menu;
+
+    // compared only, never dereferenced: the menu may be gone
+    const wxMenu * const m_address;
+
+    const unsigned long m_serial;
+
+    wxDECLARE_NO_COPY_CLASS(wxWasmPopupMenuCall);
+};
+
 bool wxWindowWasm::DoPopupMenu(wxMenu *menu, int x, int y)
 {
     wxCHECK_MSG(menu, false, wxT("DoPopupMenu: NULL menu"));
+
+    // Takes wxCurrentPopupMenu and the menu's invoking window back on every
+    // way out of this function, after the chosen command has been dispatched.
+    wxWasmPopupMenuCall popupCall(menu);
 
     // What the native ports do while showing a popup: report it open, then
     // refresh the items' state from wxEVT_UPDATE_UI. KiCad depends on both:
