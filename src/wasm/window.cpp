@@ -1274,6 +1274,27 @@ bool wxWindowWasm::Show(bool show)
                     tlw->SetFocus();
             }
         }
+        // A dropdown that hides while focus is inside it hands focus back to
+        // the control it belongs to. This port focuses a wxComboCtrl's list
+        // while it is open (wxWasmFocusMovesIntoOwnPopup); the native ports
+        // never move focus off the combo. wxComboCtrl's own refocus on dismiss
+        // (OnPopupDismiss -> SetFocus) goes through wxNavigationEnabled, which
+        // sees focus still "inside" its popup child and does nothing, so
+        // focus stayed on the hidden list: a grid's cell editor never handed
+        // focus back to the grid and the arrow keys went nowhere after a pick
+        // from KiCad's layer dropdown. The window-level SetFocus is called
+        // directly for that reason.
+        else if (!show && gs_focusWindow != NULL && wxDynamicCast(this, wxPopupWindow) != NULL)
+        {
+            wxWindow *w = static_cast<wxWindow *>(gs_focusWindow);
+            while (w != NULL && w != static_cast<wxWindow *>(this) && !w->IsTopLevel())
+                w = w->GetParent();
+
+            wxWindowWasm *owner = static_cast<wxWindowWasm *>(GetParent());
+            if (w == static_cast<wxWindow *>(this) && owner != NULL &&
+                !owner->IsBeingDeleted() && owner->IsShownOnScreen() && owner->CanAcceptFocus())
+                owner->wxWindowWasm::SetFocus();
+        }
 
         return true;
     }
